@@ -1,5 +1,5 @@
 # 这是"找光点 + 按琴键讲秘密"的游戏逻辑，会被 game_td_setup.py 放进 TD 里的 sc_game_exec（Execute DAT）。__BASE__ / __ASPECT__ 由安装脚本替换。
-import time, math, random, textwrap, subprocess, re
+import time, math, random, textwrap, subprocess, re, os
 BASE = '__BASE__'
 VOICE = BASE + '/voice/'
 LID_ASPECT = __ASPECT__
@@ -11,13 +11,34 @@ HAND_Y = (0.15, 0.85)
 FLIP_X = False                  # 左右反了改 True
 FLIP_Y = False                  # 上下反了改 True
 # 不用改文件，也可以在 Textport 里运行时调：op('/project1/sc_game_exec').store('cfg', {'flip_x': True, 'flip_y': True, 'flash_r': 0.3, 'glitch': 0.8, 'hand_x': (0.2, 0.8), 'hand_y': (0.2, 0.8)})
+DEFAULTS = {      # 你调好的数值（2026-12-09 从 TD 里导出，写死在这里）：就算 TD 里存的 cfg 丢了/被清了，画面也不会变样。优先级：cfg（TD 里临时调的）> 这里 > 各处代码里的默认值
+    'bed_flip': False, 'bed_frame': False, 'bed_box': (0.025, 0.26, 0.42, 0.8), 'bed_text': 0.0, 'end_angel': 6.0,
+    'bed_dotbox': (0.62, 0.28, 0.94, 0.82), 'my_px': 16, 'my_chars': 40, 'book_edit': False, 'day_end_text': 'The day is over.',
+    'my_font': 'Helvetica Neue', 'mp_off': ('Detectobjects', 'Detectimages', 'Detectimageembeddings', 'Detectposes', 'Detectfaces', 'Detectfacelandmarks', 'Detectsegments'),
+    'glitch': 0.9, 'knock_min': 0.4, 'idle_reset_s': 0, 'bed_autoopen': True, 'end_px': 44, 'end_wrap': 19, 'bed_win_h': 1080,
+    'key_scale': 1.0, 'hand_start': True, 'wave_start': True, 'wave_secs': 10.0,
+}      # 没放 bed_display：它跟着场地的投影仪插线走，由 fix_displays2.py 设
 def _c(k, d):
     c = me.fetch('cfg', None) or {}
-    return c.get(k, d)
+    if k in c:
+        return c[k]
+    return DEFAULTS.get(k, d)
 HINT_AFTER, REVEAL_AFTER = 28.0, 55.0
 TELL_MAX, TELL_IDLE, TELL_FIRST = 4, 4.5, 10.0
 END_ANGEL = 9.0                                   # 结尾：巨大的天使 + 祝贺的话 出现多久（秒），之后一下子消失，开始红字结算
 CONGRATS = 'Congratulations.' + chr(10) + 'You found her secret.'
+END_CARDS = [      # 结尾文字卡（天使消失后，一张一张慢慢打出来，显示在 Kantan 的「结尾」形状里）。{n} = 这周看见的微观攻击数，{s} = 复数的 s。想改文字：改这里，或 cfg end_cards=[...]
+    "Adapted from my own experience: a month of racism, as an Asian girl, from a white underage girl in my white host family.",
+    "Racial microaggressions are brief, everyday interactions that send denigrating messages to people because of their race, and they can cause serious psychological harm.",
+    "STOP ASIAN HATE",
+]
+MICRO = [          # 哪些句子算"微观攻击"（句子里含有这些小段就算；只数这周真的出现过的、不重复的）。【草稿，请你核对增减】cfg micro_words=[...] 可整个替换
+    'large suitcase', "doesn't talk much", 'doing up there', 'cultural background', 'went through the trash', 'opened her wardrobe',
+    'easy to push around', "just talking", 'You must be mistaken', 'never happened',
+]
+END_PX = 52                                        # 结尾卡的字号；cfg end_px
+END_WRAP = 16                                      # 结尾卡每行大约多少个字符（形状窄就小一点）；cfg end_wrap
+CARD_HOLD = 5.0                                    # 每张卡打完后停多久（秒），cfg card_hold
 SUM_CPS, SUM_HOLD = 45.0, 8.0                      # 结算：每秒打几个字、全部打完后停多久
 TYPE_CPS, HOLD_SEC, TYPE_GAP = 18.0, 7.0, 0.8     # 一句一句打出来：每秒几个字、全部打完后留多久、两句之间停多久
 INTRO = [
@@ -67,7 +88,7 @@ SENT = [
     'You must be mistaken.',
     'Going into her room? That never happened.',
     "It's just talking. It's not a big deal.",
-    "She said: \"I'm in my own room.\"",
+    "How can she just say she's on the phone in her own room? Does that mean the harm never existed?",
     'She has moved out at last.',
     'Another guest will come.',
     'The door is closed. The room is clean.',
@@ -81,6 +102,27 @@ BSENT = [
     "She'll know. She always knows.", "She turned it off when she was home. She turned it on when she left.", "She came home. She looked at me.", "I'm scared.",
     "I just wanted to see."
 ]
+
+LANDLORD_SAY = [      # 妈妈（房东）说的话（整句要和 SENT 里一模一样）；不在这里的句子（小女孩的话）不加名字。关掉名字：cfg speaker_on=False
+    'We need to rent out a room.', "Don't go into her room again.", 'What do I do? I already told the child not to go into her room.',
+    "She's so smart. I didn't even know opening a door could be recorded.", "I can't lose this income.",
+    "I'm so busy at work. I really don't want to deal with this.", 'She looked easy to push around.',
+    "Why don't you go play at your friend's house today?", "Listen up. We're a family. We stick together.", 'You must be mistaken.',
+    'Going into her room? That never happened.', 'She has moved out at last.', 'Another guest will come.', 'The door is closed. The room is clean.',
+    "She told us: please don't go into her room.",
+]
+GUEST_LINE = "How can she just say she's on the phone in her own room? Does that mean the harm never existed?"      # 客人（"我"）的心声
+NARR_SAY = [      # 旁白（只有这三句）；整句要和 SENT 里一模一样。其余都是女孩的想法和看见的，不加名字。名字：cfg narr_label
+    'The bell rang.', 'Then the bell stopped.', 'The door was shut again. Nobody said a word.',
+]
+def _speaker(text):
+    if not _c('speaker_on', True):
+        return ''
+    if text == GUEST_LINE:
+        return 'Guest'
+    if text in NARR_SAY or text == _c('day_end_text', "That's all for today.") or text == _c('week_end_text', "That's all for this week."):      # 「今天结束」「这周结束」的那句话也是旁白
+        return _c('narr_label', 'Narrator')
+    return 'Mum' if text in LANDLORD_SAY else ''      # 小女孩的话不加名字（观众就坐在小女孩的房间里玩）
 
 def _rec_log(ev):
     # 录音功能（rec_setup.py）开着时，把"什么时候放了什么声音"记下来，停止时会重新合成成一个音频文件（跟耳机/喇叭无关）
@@ -100,6 +142,29 @@ def _play(name):
     except Exception:
         pass
 
+END_MUSIC_NAME = 'heal_the_world'            # 结尾放的自己录的音乐：放进 voice 文件夹，文件名 heal_the_world.m4a / .mp3 / .wav / .aiff 都行
+def _music_file():
+    for ext_ in ('.m4a', '.mp3', '.wav', '.aiff', '.aif', '.caf'):
+        f_ = VOICE + _c('end_music', END_MUSIC_NAME) + ext_
+        if os.path.exists(f_):
+            return f_
+    return None
+
+def _music_len():
+    f_ = _music_file()
+    if not f_:
+        return 0.0
+    cache_ = me.fetch('music_len_cache', None) or {}
+    if f_ not in cache_:
+        try:
+            out_ = subprocess.run(['afinfo', f_], capture_output=True, text=True, timeout=5).stdout
+            m_ = re.search(r'estimated duration:\s*([0-9.]+)', out_)
+            cache_[f_] = float(m_.group(1)) if m_ else 0.0
+        except Exception:
+            cache_[f_] = 0.0
+        me.store('music_len_cache', cache_)
+    return cache_[f_]
+
 def _new_day(G, now):
     _PGC.clear()
     G['dot'] = (random.uniform(0.08, 0.92), random.uniform(0.2, 0.8))
@@ -114,7 +179,7 @@ def _new_day(G, now):
     if r is not None and rb_ is not None and xx_ is not None:       # 双缓冲：新的一天先把图读进"后面那张"，几帧后再切过去，换图时就不会闪一下空白（room_xfade_setup.py 装的）
         front_ = int(xx_.par.cross.eval() + 0.5)
         (rb_ if front_ == 0 else r).par.file = f_
-        run("op('/project1/sc_room_x').par.cross = %d" % (1 - front_), delayFrames=8)
+        run("op('/project1/sc_room_x').par.cross = %d" % (1 - front_), delayFrames=int(_c('room_xfade_frames', 24)))      # 新房间图读进来要时间；等够再切，否则切过去的是还没读完的空白（原来固定 8 帧，现在默认 24，可调 cfg room_xfade_frames）
     elif r is not None:
         r.par.file = f_
 
@@ -122,7 +187,7 @@ MY_FILE = BASE + '/my_perspective.txt'
 MY_MAP = [   # (他们那句话里的一小段, 对应「我的视角」第几句（my_perspective.txt 的第几行，从 1 开始）)
     ('large suitcase', 1), ('went through the trash', 2), ('opened her wardrobe', 2), ('little bell on her door', 3), ('please don', 4),
     ('The bell is off when', 5), ('taped above the door', 5), ('She has gone out', 6), ('door is open', 7), ('The bell rang', 8), ('kept ringing', 8),
-    ('could be recorded', 9), ('girl upstairs', 10), ('talk much', 10), ('doing up there', 10), ('in my own room', 10), ('You must be mistaken', 11),
+    ('could be recorded', 9), ('girl upstairs', 10), ('talk much', 10), ('doing up there', 10), ('in her own room', 10), ('You must be mistaken', 11),
     ('never happened', 11), ('Then the bell stopped', 12), ('Nobody said a word', 12), ('just talking', 13), ('cultural background', 14),
     ('moved out at last', 15), ('room is clean', 15), ('Another guest', 16), ('lose this income', 17), ('deal with this', 17),
     ('told me not to go', 4), ('bell on her door? What', 3), ('Why would anyone put a bell', 3), ('switched off', 5), ('turned it off when', 5),
@@ -167,7 +232,7 @@ def _real_hand(G):
                 G['same'] = 0
                 G['last_raw'] = (x, y)
                 G['chg'] = G.get('chg', 0) + 1
-            if G['same'] > 60:
+            if G['same'] > _c('hand_stale', 60):
                 continue
             hx_, hy_ = _c('hand_x', HAND_X), _c('hand_y', HAND_Y)
             u = (x - hx_[0]) / (hx_[1] - hx_[0])
@@ -373,6 +438,10 @@ def _is_key(text):
     ks_ = _c('key_sent_idx', 8)
     return bool(text) and ks_ is not None and 0 <= ks_ < len(SENT) and text == SENT[ks_]
 
+def _is_micro(text):
+    # 这句是不是"微观攻击"：和结尾计数用同一份清单（MICRO / cfg micro_words）
+    return bool(text) and any(w_ in text for w_ in _c('micro_words', MICRO))
+
 def _wave(G, now):
     # 挥手翻页：手在画面里、左右移动得够快（vx 是手每秒横向移动的盖子宽度），并且离上次翻页超过 1.2 秒
     if now - G.get('seen_t', -9.0) > 0.4 or now - G.get('wave_t', -9.0) < _c('wave_gap', 1.2):
@@ -463,6 +532,103 @@ def _uniq(L):
             out_.append(s_)
     return out_
 
+def _micro_n(G):
+    words_ = _c('micro_words', MICRO)
+    return sum(1 for t_ in _uniq(G.get('week_told', [])) if any(w_ in t_ for w_ in words_))
+
+def _end_cards(G):
+    n_ = _micro_n(G)
+    out_ = []
+    for c_ in _c('end_cards', END_CARDS):
+        try: out_.append(c_.format(n=n_, s='' if n_ == 1 else 's'))
+        except Exception: out_.append(c_)
+    return out_
+
+def _card_hold(i, n):
+    # 每张结尾卡打完后停多久。最后一张（STOP ASIAN HATE）要等被子上的红字铺满，所以停得久（cfg stop_fill_s 铺满用几秒，stop_end_hold 铺满后再停几秒）
+    if i == n - 1 and op('/project1/sc_stop_txt') is not None and _c('stop_fill', True):
+        return _c('stop_fill_delay', 0.0) + _c('stop_fill_s', 0.0) + _c('stop_end_hold', 10.0)
+    return _c('card_hold', CARD_HOLD)
+
+def _end_total(G):
+    cps_ = _c('sum_cps', SUM_CPS)
+    cs_ = _end_cards(G)
+    return sum(len(c_) / cps_ + _card_hold(i_, len(cs_)) for i_, c_ in enumerate(cs_))
+
+FLOOD_KEY = 'That never happened'      # 出现这句话时，「他人视角」里会一句一句打出很多重复的红字，越来越快、越来越满（flood_setup.py 装的；没装就什么都不做）。关掉：cfg flood=False
+FLOOD_PHRASES = ['That never happened.', 'never happened', 'NEVER HAPPENED', 'it never happened', 'never', 'That never happened.']
+FLOOD_LAYERS = (('sc_fl_a', 64), ('sc_fl_b', 44), ('sc_fl_c', 30))      # 三层文字：大、中、小（每层单独旋转、单独颜色，在 flood_setup.py 里设）
+def _flood(G, now):
+    ls_ = [op('/project1/' + n_) for n_, _px in FLOOD_LAYERS]
+    if any(l_ is None for l_ in ls_):
+        return
+    T_ = G.get('tell')
+    e_ = -1.0
+    key_ = None
+    if G['state'] == 'tell' and T_ is not None and T_.get('told') and _c('flood', True):
+        text_, t0_ = T_['told'][-1]
+        if now >= t0_ and FLOOD_KEY in text_:
+            key_ = t0_
+            e_ = now - t0_ - len(text_) / _c('type_cps', TYPE_CPS) - _c('flood_delay', 0.4)      # 这句话打完后再开始
+    total_ = _c('flood_total', 8.0)
+    on_ = key_ is not None and 0 <= e_ <= total_
+    if not on_:
+        if G.get('fl_on'):                                      # 超过 flood_total 秒（或换了页）突然全部消失
+            G['fl_on'] = False
+            G['fl_txt'] = None
+            for l_ in ls_:
+                l_.par.text = ' '
+        return
+    if G.get('fl_key') != key_:                                 # 新的一次：随机排好每一行出现在哪一层、哪一行、写什么
+        G['fl_key'] = key_
+        rnd_ = random.Random(int(key_ * 1000) % 100000)
+        h_ = float(ls_[0].par.resolutionh.eval())
+        rows_ = [max(4, int(h_ / (px_ * 1.3))) for _n, px_ in FLOOD_LAYERS]
+        slots_ = [rnd_.sample(range(r_), r_) for r_ in rows_]
+        order_ = []
+        for g_ in range(int(sum(rows_) * 0.85)):
+            k_ = g_ % 3
+            if slots_[k_]:
+                order_.append((k_, slots_[k_].pop(), (' ' * rnd_.randint(0, 6)) + rnd_.choice(FLOOD_PHRASES)))
+        G['fl_order'], G['fl_rows'] = order_, rows_
+    order_, rows_ = G['fl_order'], G['fl_rows']
+    n_ = len(order_) * (e_ / total_) ** _c('flood_accel', 1.6)             # 越来越快
+    full_, part_ = int(n_), n_ - int(n_)
+    lines_ = [[' '] * r_ for r_ in rows_]
+    for idx_, (k_, row_, txt_) in enumerate(order_[:full_ + 1]):
+        lines_[k_][row_] = txt_ if idx_ < full_ else txt_[:max(1, int(part_ * len(txt_)))] or ' '      # 最新的一行一个字一个字打出来
+    want_ = [chr(10).join(x_) for x_ in lines_]
+    if want_ != G.get('fl_txt'):
+        G['fl_txt'] = want_
+        G['fl_on'] = True
+        for l_, w_ in zip(ls_, want_):
+            l_.par.text = w_
+
+def _stop_fill(G, now):
+    # 最后一张卡出现时，被子投影仪上的红字 "STOP ASIAN HATE" 一点点打出来、铺满（sc_stop_txt，stop_fill_setup.py 装的；没装就什么都不做）
+    t_ = op('/project1/sc_stop_txt')
+    if t_ is None:
+        return
+    want = ' '
+    if G['state'] == 'end' and _c('stop_fill', True):
+        cs_ = _end_cards(G)
+        cps_ = _c('sum_cps', SUM_CPS)
+        t0_ = _c('end_angel', END_ANGEL) + _c('sum_delay', 1.5) + sum(len(c_) / cps_ + _card_hold(i_, len(cs_)) for i_, c_ in enumerate(cs_[:-1]))
+        e0_ = now - G['state_t'] - t0_ - _c('stop_fill_delay', 0.0)        # 从最后一张卡出现起算
+        fs_ = _c('stop_fill_s', 0.0)
+        p_ = (1.0 if e0_ >= 0 else 0.0) if fs_ <= 0 else min(1.0, max(0.0, e0_ / fs_))      # 默认（stop_fill_s=0）：和柜子上的字同时、整个直接出现；想要逐渐铺满：stop_fill_s=20
+        if p_ > 0:
+            rows_ = int(_c('stop_rows', 9))
+            line_ = ' '.join([_c('stop_word', 'STOP ASIAN HATE')] * int(_c('stop_rep', 2)))
+            n_ = int(p_ * rows_ * len(line_))
+            want = chr(10).join(line_[:max(0, min(len(line_), n_ - r_ * len(line_)))] for r_ in range(rows_))
+            if not want.strip():
+                want = ' '
+    if want != G.get('last_stop'):
+        G['last_stop'] = want
+        t_.par.text = want
+        t_.par.fontsizex = _c('stop_px', 88)
+
 def _text(G, now):
     cal = []
     for i in range(7):
@@ -480,16 +646,17 @@ def _text(G, now):
         e_ = now - G['state_t']
         if e_ < _c('end_angel', END_ANGEL):
             return ''                          # 天使在的时候不打字，祝贺的话由机械声音读出来（见 _frame 里的 end_said）
-        # 天使一下子消失后：把这一周找到的所有句子（去掉重复的）按顺序快速重新打一遍（红色，往上滚）
-        remaining = int(max(0.0, e_ - _c('end_angel', END_ANGEL) - _c('sum_delay', 1.5)) * _c('sum_cps', SUM_CPS))
-        flat = []
-        for s_ in _uniq(G.get('week_told', [])):
-            take = min(len(s_), remaining)
-            if take <= 0:
-                break
-            flat.extend(textwrap.wrap(s_[:take], WRAP))
-            remaining -= len(s_)
-        return chr(10).join(flat[-11:])
+        # 天使消失后：文字卡一张一张打出来（END_CARDS），不再重打所有句子
+        t_ = max(0.0, e_ - _c('end_angel', END_ANGEL) - _c('sum_delay', 1.5))
+        cps_ = _c('sum_cps', SUM_CPS)
+        cs_ = _end_cards(G)
+        for i_, c_ in enumerate(cs_):
+            dur_ = len(c_) / cps_
+            h_ = _card_hold(i_, len(cs_))
+            if t_ < dur_ + h_:
+                return chr(10).join(textwrap.wrap(c_[:int(t_ * cps_)], _c('end_wrap', END_WRAP)))
+            t_ -= dur_ + h_
+        return ''
     if T is not None:
         body = []
         told_ = T['told']
@@ -508,7 +675,8 @@ def _text(G, now):
             nshow = min(len(text), int((now - t0) * _c('type_cps', TYPE_CPS)))
             shown = text[:max(0, nshow)]
             if shown:
-                body.append(textwrap.wrap(shown, int(_c('sub_wrap', WRAP))))
+                sp_ = _speaker(text)
+                body.append(([sp_ + ':'] if sp_ else []) + textwrap.wrap(shown, int(_c('sub_wrap', WRAP))))
         maxl = 11
         flat = []
         for b in body:
@@ -519,7 +687,7 @@ def _text(G, now):
             lines.extend(textwrap.wrap(_c('book_hint', 'Every key opens a page.'), WRAP))
             lines.extend(['', 'Press one,', 'then read.'])
     elif G['state'] == 'search':
-        seen_ = now - G['seen_t'] < 3.0
+        seen_ = now - G['seen_t'] < _c('seen_hold', 3.0)
         near_ = seen_ and math.hypot((G['dot'][0] - G['hx']) * LID_ASPECT, G['dot'][1] - G['hy']) < _c('flash_r', FLASH_R) * 0.95
         if near_:
             lines.append(_c('fist_hint', 'Hold your hand' + chr(10) + 'on the light.'))
@@ -570,7 +738,7 @@ def _frame():
         G['vx'] = G.get('vx', 0.0) * 0.8 + ((G['hx'] - ox_) / dt_) * 0.2
         G['vy'] = G.get('vy', 0.0) * 0.8 + ((G['hy'] - oy_) / dt_) * 0.2
         G['seen_t'] = now
-    seen = now - G['seen_t'] < 3.0
+    seen = now - G['seen_t'] < _c('seen_hold', 3.0)      # 手丢了多少秒之内，光圈（房间）还留着；默认 3 秒，想不灭就调大：cfg seen_hold
     state = G['state']
     # --- 拍手（手电筒收紧） ---
     near_ = bool(seen and math.hypot((G['dot'][0] - G['hx']) * LID_ASPECT, G['dot'][1] - G['hy']) < _c('flash_r', FLASH_R) * 0.9)
@@ -635,6 +803,18 @@ def _frame():
                         G['door_open'] = True
         except Exception:
             pass
+    # --- 封面：摄像头里检测到手（持续 hand_start_s 秒，默认 3）= 开门开始，和按空格一样。刚回到封面的头 hand_start_delay 秒（默认 3）不算，免得上一个观众的手还在就立刻重开。关掉：cfg hand_start=False ---
+    if state == 'intro' and not G.get('door_open') and _c('hand_start', True) and now - G.get('intro_t0', now) > _c('hand_start_delay', 3.0):
+        if now - G['seen_t'] < _c('hand_start_gap', 1.0):      # 手丢了不到 1 秒不算断（红外摄像头认手会一闪一闪），3 秒不用连续
+            if G.get('hs_t0') is None:
+                G['hs_t0'] = now
+            elif now - G['hs_t0'] >= _c('hand_start_s', 3.0):
+                G['door_open'] = True
+                G['hs_t0'] = None
+        else:
+            G['hs_t0'] = None
+    else:
+        G['hs_t0'] = None
     # --- 封面：手在摄像头前持续挥动 wave_secs（默认 3）秒 = 开门开始（现在默认关掉，要用：cfg wave_start=True） ---
     if state == 'intro' and not G.get('door_open') and _c('wave_start', False):
         hs_ = now - G['seen_t'] < 0.4
@@ -741,7 +921,8 @@ def _frame():
             G['open_seen'] = False
             G['open_t0'] = None
         state = G['state']
-    if state == 'end' and now - G['state_t'] > _c('end_angel', END_ANGEL) + _c('sum_delay', 1.5) + sum(len(s_) for s_ in _uniq(G.get('week_told', []))) / _c('sum_cps', SUM_CPS) + _c('sum_hold', SUM_HOLD):
+    _mus_t = _c('end_angel', END_ANGEL) + _c('sum_delay', 1.5)          # 红字卡片开始的时刻：自己录的音乐从这里开始放
+    if state == 'end' and now - G['state_t'] > _mus_t + max(_end_total(G), _music_len() + _c('end_music_tail', 2.0)):
         G['week_told'] = []
         G['day'] = 0
         G['week'] += 1
@@ -760,6 +941,35 @@ def _frame():
             subprocess.Popen(['say', '-v', _c('end_voice', 'Zarvox'), '-r', str(int(_c('end_rate', 120))), _c('end_say', 'Congratulations. You found her secret.')], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         except Exception:
             pass
+    if state == 'end' and G.get('end_music_week') != G['week'] and now - G['state_t'] > _mus_t:
+        G['end_music_week'] = G['week']
+        mf_ = _music_file()
+        if mf_ and _c('end_music_on', True):
+            _rec_log({'k': 'play_file', 'path': mf_, 'vol': _c('end_music_vol', 0.8)})
+            try:
+                subprocess.Popen(['afplay', '-v', str(_c('end_music_vol', 0.8)), mf_], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+    if state == 'end' and G.get('end_stop_week') != G['week'] and _c('stop_sound', True):
+        # 最后一张卡 STOP ASIAN HATE 出现的瞬间发声：voice 文件夹里有 stop_asian_hate.(wav/m4a/mp3...) 就放它（可以放你自己录的声音），没有就用电脑念
+        cs2_ = _end_cards(G)
+        t2_ = _mus_t + _c('stop_sound_delay', 0.0) + sum(len(c_) / _c('sum_cps', SUM_CPS) + _card_hold(i_, len(cs2_)) for i_, c_ in enumerate(cs2_[:-1]))
+        if now - G['state_t'] > t2_:
+            G['end_stop_week'] = G['week']
+            sf_ = None
+            for ext_ in ('.wav', '.m4a', '.mp3', '.aiff', '.aif', '.caf'):
+                if os.path.exists(VOICE + 'stop_asian_hate' + ext_):
+                    sf_ = VOICE + 'stop_asian_hate' + ext_
+                    break
+            try:
+                if sf_:
+                    _rec_log({'k': 'play_file', 'path': sf_, 'vol': _c('stop_vol', 1.0)})
+                    subprocess.Popen(['afplay', '-v', str(_c('stop_vol', 1.0)), sf_], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                else:
+                    _rec_log({'k': 'say', 'voice': _c('stop_voice', _c('end_voice', 'Zarvox')), 'rate': int(_c('stop_rate', _c('end_rate', 120))), 'text': 'Stop Asian hate.'})
+                    subprocess.Popen(['say', '-v', _c('stop_voice', _c('end_voice', 'Zarvox')), '-r', str(int(_c('stop_rate', _c('end_rate', 120)))), 'Stop Asian hate.'], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
     # --- 光点：只在手电筒里看得见 ---
     a = 0.0
     if state == 'search':
@@ -788,11 +998,11 @@ def _frame():
         lid.par.vec1valuex = fx
         lid.par.vec1valuey = fy
         lid.par.vec1valuez = R
-        lid.par.vec1valuew = 1.0 if (seen and G.get('in_room', True) and (state == 'search' or not _c('ring_only_search', True))) else 0.0      # 只在找光点（search）时显示手电筒圈，翻书等其它时候不显示（cfg ring_only_search=False 就一直显示）
+        lid.par.vec1valuew = 1.0 if ((seen or _c('ring_always', True)) and G.get('in_room', True) and (state == 'search' or not _c('ring_only_search', True))) else 0.0      # 只在找光点（search）时显示手电筒圈，翻书等其它时候不显示（cfg ring_only_search=False 就一直显示）
         lid.par.vec2valuex = G['dot'][0]
         lid.par.vec2valuey = G['dot'][1]
         lid.par.vec2valuez = a
-        lid.par.vec2valuew = G.get('chk_vis', 0.0) if _c('cover_hide', True) else 0.0      # 封面（待机）时盖子上的房间整个隐藏
+        lid.par.vec2valuew = min(1.0, max(0.0, G.get('chk_vis', 0.0))) if _c('cover_hide', True) else 0.0      # 封面（待机）时盖子上的房间整个隐藏
     # --- 写给床上的第二台投影仪（sc_bedscene）：房间放大地图 + 木头手（跟着手电筒圈）+ 找到的光点（物品）亮起 ---
     bed = p.op('sc_bedscene')
     if bed is not None:
@@ -828,7 +1038,7 @@ def _frame():
         bed.par.vec5valuey = _c('bed_hand_bob', 0.012)
         bed.par.vec6valuex, bed.par.vec6valuey, bed.par.vec6valuez, bed.par.vec6valuew = _c('bed_box', (0.025, 0.2, 0.4, 0.8))   # 人脸万花筒矩形（左床，我的情绪）：x0, y0, x1, y1
         bed.par.vec7valuex = 1.0 if _c('bed_frame', False) else 0.0
-        bed.par.vec7valuey = _c('bed_kal', 1.0) * hide
+        bed.par.vec7valuey = _c('bed_kal', 1.0) * (1.0 if _c('bed_face_always', True) else hide)      # 被子上的人脸万花筒一直显示（不再因为摄像头没检测到手就关掉）；想恢复成待机时隐藏：cfg['bed_face_always'] = False
         bed.par.vec8valuex, bed.par.vec8valuey, bed.par.vec8valuez, bed.par.vec8valuew = _c('bed_tbox', (0.06, 0.30, 0.39, 0.40))     # 镜像字的小块：x0, y0, x1, y1
         bed.par.vec7valuez = _c('bed_text', 1.0) * hide * (G['bed_da'] if _c('bed_text_follow', False) else 1.0)     # 镜像字：默认一直显示；bed_text_follow=True 时找到光点才浮现
         bed.par.vec5valuez = 1.0 if _c('bed_room', False) else 0.0       # 默认不画房间（背景黑，之后用 Kantan 把光投到被子和杂物上）
@@ -851,7 +1061,7 @@ def _frame():
             G['open_t0'] = None
         play_ = _book_on() and G['state'] == 'tell'
         edit_ = _c('book_edit', False)                                # book_edit=True：编辑模式，书一直显示，方便在 Kantan 里摆位置
-        show_ = True                                                  # 书一直在：封面 -> 翻开 -> 整本线框书一直留在那里
+        show_ = not (G['state'] == 'end' and _c('end_hide_book', False))      # 书一直在：封面 -> 翻开 -> 整本线框书一直留在那里；只有结尾（天使+文字卡）时整本书关掉，下一周自动回来
         G['bk_vis'] = G.get('bk_vis', 0.0) + ((1.0 if show_ else 0.0) - G.get('bk_vis', 0.0)) * min(1.0, dt_ * (5.0 if show_ else 12.0))
         b_ = G.get('bk')
         if b_ is None:
@@ -925,6 +1135,8 @@ def _frame():
         ck_.par.vec0valuez = now % 1000.0
         stand_ = G['state'] == 'intro' and not G.get('door_open')
         G['chk_vis'] = G.get('chk_vis', 0.0) + ((1.0 if stand_ else 0.0) - G.get('chk_vis', 0.0)) * min(1.0, dt_ * (6.0 if stand_ else 12.0))
+        if G['chk_vis'] < 0.001: G['chk_vis'] = 0.0      # 收底：不收的话会一直乘下去掉进 1e-300 的极小数，传给 GPU 溢出，整张房间被藏起来=黑屏
+        elif G['chk_vis'] > 0.999: G['chk_vis'] = 1.0
         for i_, nm_ in enumerate(_c('cover_hide_shapes', ('右脸(一直说话)',))):          # 封面（待机）时盖子 Kantan 里这些形状先关掉（右边一直说话的脸），门打开后再显示
             sh2_ = _bed_shape(G, 'cvh%d_path' % i_, nm_, now, '/project1/kantanMapper')
             if sh2_ is not None:
@@ -960,7 +1172,7 @@ def _frame():
     # --- 被子 Kantan 的纹理守护：Kantan 重新加载会清掉脚本贴的纹理，这里每 4 秒检查「人脸万花筒」「光点出现区域」「行李箱」，被清了就贴回去（「格子初始」故意不贴，显示 Kantan 自带的测试线框）。不想要：cfg tex_guard=False ---
     if p.op('sc_checker') is not None and _c('tex_guard', True) and now - G.get('tg_t', -9.0) > 4.0:
         G['tg_t'] = now
-        for key_, nm_, tex_ in (('face_path', _c('face_shape', '人脸万花筒'), '/project1/sc_bed_face'), ('dot_path', _c('dot_shape', '光点出现区域'), '/project1/sc_bed_dot'), ('suit_path', _c('suit_shape', '行李箱'), '/project1/sc_chk_suit')):
+        for key_, nm_, tex_ in (('face_path', _c('face_shape', '人脸万花筒'), '/project1/sc_bed_face_stop' if p.op('sc_bed_face_stop') is not None else '/project1/sc_bed_face'), ('dot_path', _c('dot_shape', '光点出现区域'), '/project1/sc_bed_dot'), ('howto_path', _c('howto_shape', '游戏说明'), '/project1/sc_howto_flip'), ('qr_path', _c('qr_shape', '二维码-采访'), '/project1/sc_qr_img'), ('qrig_path', _c('qrig_shape', '二维码-ig'), '/project1/sc_qr_ig_img'), ('iv_path', _c('iv_shape', '采访'), '/project1/sc_iv_flip'), ('ig_path', _c('ig_shape', 'instgram'), '/project1/sc_ig_flip'), ('web_path', _c('web_shape', '网站'), '/project1/sc_web_flip'), ('suit_path', _c('suit_shape', '行李箱'), '/project1/sc_chk_suit')):
             if op(tex_) is None or (key_ == 'suit_path' and not _c('suit_hover', False)):
                 continue
             sh3_ = _bed_shape(G, key_, nm_, now)
@@ -988,7 +1200,8 @@ def _frame():
             a_ = 0.0
         if show_ and G.get('my_shown') != show_:
             G['my_shown'] = show_
-            mt_.par.text = chr(10).join(textwrap.wrap(show_, int(_c('my_chars', 24))))
+            ml2_ = _c('my_label', 'Guest') if _c('speaker_on', True) else ''      # 「我的视角」是客人的话，前面写 Guest（改名/关掉：cfg my_label='...' / ''）
+            mt_.par.text = ((ml2_ + ':' + chr(10)) if ml2_ else '') + chr(10).join(textwrap.wrap(show_, int(_c('my_chars', 24))))
             mt_.par.fontsizex = _c('my_px', 44)
             try:
                 mt_.par.font = _c('my_font', 'Avenir Next')
@@ -1000,7 +1213,22 @@ def _frame():
                     setattr(mt_.par, k2_, v2_)
                 except Exception:
                     pass
+            kon_ = bool(_c('key_hl', True) and _c('key_word', 'racism') in show_)
+            G['key_on'] = kon_
+            try:
+                mt_.par.bold = bool(kon_ and _c('key_bold', True))           # 关键句加粗（关掉：cfg key_bold=False）
+            except Exception:
+                pass
+            if kon_:
+                mt_.par.fontsizex = _c('my_px', 44) * _c('key_scale', 1.0)   # 关键句放大一点（cfg key_scale，1=不放大）
         ml_.par.opacity = max(0.0, a_)
+        gl_ = p.op('sc_my_glow')                                           # 发光层（Level，管光晕亮度）；没建这个节点就跳过
+        if gl_ is not None:
+            if G.get('key_on') and show_:
+                pulse_ = (0.7 + 0.3 * math.sin(now * _c('key_pulse_hz', 2.4))) if _c('key_pulse', True) else 1.0
+                gl_.par.opacity = _c('key_glow', 0.9) * pulse_             # 缓慢呼吸；强度 cfg key_glow（0~1），关呼吸 cfg key_pulse=False
+            else:
+                gl_.par.opacity = 0.0
     # --- 提示层（sc_hint_txt，另一种字体、更大）：只在抓到光点后、第一次按键之前显示 ---
     ht_ = p.op('sc_hint_txt')
     if ht_ is not None:
@@ -1017,18 +1245,28 @@ def _frame():
     lv = p.op('sc_sub')
     if txt is not None and lv is not None:
         s = _text(G, now)
+        et_ = p.op('sc_end_txt')                      # 结尾的字显示在 Kantan 的「结尾」形状里（单独一个文字层 sc_end_txt），不再占右墙
+        if et_ is not None:
+            e_s_ = s if G['state'] == 'end' else ''
+            if e_s_ != G.get('last_end_txt'):
+                G['last_end_txt'] = e_s_
+                et_.par.text = e_s_ if e_s_ else ' '
+                et_.par.fontsizex = _c('end_px', END_PX)
+            if G['state'] == 'end':
+                s = ''
         if s != G.get('last_txt'):
             G['last_txt'] = s
             txt.par.text = s
-            txt.par.fontsizex = _c('sub_px', FONT_PX) if G['state'] == 'tell' else FONT_PX      # 听故事时（他人视角那块）字号可以单独调
+            txt.par.fontsizex = _c('end_px', END_PX) if G['state'] == 'end' else (_c('sub_px', FONT_PX) if G['state'] == 'tell' else FONT_PX)      # 听故事时（他人视角那块）字号可以单独调
         lv.par.opacity = 1.0
         red_ = G['state'] == 'end' and now - G['state_t'] >= _c('end_angel', END_ANGEL)
         key_ = G['state'] == 'tell' and _c('key_hl', True) and _c('key_hl_right', False) and _is_key(_shown_sentence(G['tell'], now))      # 关键句高亮（关掉：cfg key_hl=False；颜色：cfg key_color）
-        col_ = 'red' if red_ else ('key' if key_ else 'white')
+        micro_ = G['state'] == 'tell' and _c('micro_hl', True) and _is_micro(_shown_sentence(G['tell'], now))      # 微观攻击的句子换颜色（关掉：cfg micro_hl=False；颜色：cfg micro_color）
+        col_ = 'red' if red_ else ('key' if key_ else ('micro' if micro_ else 'white'))
         if col_ != G.get('last_red'):
             G['last_red'] = col_
             kc_ = _c('key_color', (1.0, 0.82, 0.15))
-            rgb_ = {'red': (1.0, 0.12, 0.12), 'key': kc_, 'white': (1.0, 1.0, 1.0)}[col_]
+            rgb_ = {'red': (1.0, 0.12, 0.12), 'key': kc_, 'micro': _c('micro_color', (1.0, 0.5, 0.15)), 'white': (1.0, 1.0, 1.0)}[col_]
             for k_, v_ in (('fontcolorr', rgb_[0]), ('fontcolorg', rgb_[1]), ('fontcolorb', rgb_[2])):
                 try:
                     setattr(txt.par, k_, v_)
@@ -1056,6 +1294,27 @@ def _frame():
         if G.get('ang_err') != repr(e_)[:80]:
             G['ang_err'] = repr(e_)[:80]
             print('sc_game_exec 天使开关出错：', G['ang_err'])
+    # --- 结尾时去掉背景的万花筒人脸：它们来自 sc_blob（云朵）。「云朵」形状直接关掉；「天使」形状里垫在天使下面的那层（sc_left 的第二个输入）换成纯黑，红色天使本身不变。下一周自动恢复 ---
+    try:
+        eb_ = G['state'] == 'end' and _c('end_hide_faces', True)
+        if eb_ != G.get('eb_cloud', False):      # 没进过结尾就什么都不动（不要在游戏刚启动时去碰「云朵」的开关）
+            cl_ = _bed_shape(G, 'cloud_path', _c('cloud_shape', '云朵'), now, '/project1/kantanMapper')
+            if cl_ is not None:
+                if eb_:
+                    G['cloud_prev'] = bool(cl_.par.render.eval())
+                    cl_.par.render = False
+                else:
+                    cl_.par.render = G.get('cloud_prev', True)
+                G['eb_cloud'] = eb_
+        if eb_ != G.get('eb_left'):
+            lf_, bl_, bk_ = p.op('sc_left'), p.op('sc_blob'), p.op('sc_black')
+            if lf_ is not None and bl_ is not None and bk_ is not None:
+                lf_.inputConnectors[1].connect(bk_ if eb_ else bl_)
+            G['eb_left'] = eb_
+    except Exception as e_:
+        if G.get('eb_err') != repr(e_)[:80]:
+            G['eb_err'] = repr(e_)[:80]
+            print('sc_game_exec 结尾去人脸出错：', G['eb_err'])
     # --- 钢琴形状（钢琴书）只在听故事时显示，其余时候（尤其是结尾）整个关掉，不会挡住天使 ---
     try:
         if G.get('pshape_path') is None:
@@ -1118,14 +1377,17 @@ def _frame():
                 rows.append('[' + D2[i] + ']')
             else:
                 rows.append('..')
-        cs2 = ' ' if G['state'] == 'intro' else chr(10).join(rows)
+        end_clr_ = G['state'] == 'end' and now - G['state_t'] >= _c('end_angel', END_ANGEL) and _c('end_clear', True)      # 结尾文字卡出现后，日历、光点数牌子清空
+        cs2 = ' ' if (G['state'] == 'intro' or end_clr_) else chr(10).join(rows)
         if cs2 != G.get('last_cal'):
             G['last_cal'] = cs2
             cal_t.par.text = cs2
+    _stop_fill(G, now)
+    _flood(G, now)
     # --- 写给光点数牌子 ---
     ctx = p.op('sc_count')
     if ctx is not None:
-        cs_ = ' ' if G['state'] == 'intro' else _c('count_label', 'Lights') + chr(10) + str(G['count']) + ' / 7'
+        cs_ = ' ' if (G['state'] == 'intro' or (G['state'] == 'end' and now - G['state_t'] >= _c('end_angel', END_ANGEL) and _c('end_clear', True))) else _c('count_label', 'Lights') + chr(10) + str(G['count']) + ' / 7'
         if cs_ != G.get('last_count'):
             G['last_count'] = cs_
             ctx.par.text = cs_
@@ -1183,13 +1445,53 @@ def _keep_bed_window(frame):
     b_.par.display = _bed_display()
     b_.par.justifyh, b_.par.justifyv = 'left', 'top'
     b_.par.winoffsetx = b_.par.winoffsety = 0
-    b_.par.winw, b_.par.winh = 1920, 1200
+    b_.par.winw, b_.par.winh = 1920, int(_c('bed_win_h', 1200))      # 被子投影仪是 1920x1080 的场地：cfg bed_win_h=1080
     b_.par.borders = False
     b_.par.alwaysontop = True
     b_.par.winopen.pulse()
     print('sc_game_exec：被子窗口没开，已自动打开（屏幕 %d）' % _bed_display())
 
+def _black_watch():
+    # 黑屏记录仪：每 1 秒看一眼盖子画面的平均亮度，记进 me.store('blog')（最近 400 条）。全屏时不用打字，玩完再看。
+    if not _c('black_watch', False):      # 默认关：每秒从显卡读一次整张画面，本身可能造成小卡顿。要再抓黑屏：cfg black_watch=True
+        return
+    now_ = time.time()
+    if now_ - me.fetch('bw_t', 0.0) < 1.0:
+        return
+    me.store('bw_t', now_)
+    p = op('/project1')
+    lid_ = p.op('sc_gamelid')
+    if lid_ is None:
+        return
+    g_ = me.fetch('G', None) or {}
+    lm_ = float(lid_.numpyArray()[:, :, :3].mean())
+    row_ = {'t': time.strftime('%H:%M:%S'), 'day': g_.get('day'), 'st': g_.get('state'), 'lid': round(lm_, 3)}
+    if lm_ < _c('black_thr', 0.02):
+        row_['BLACK'] = True
+        try:
+            xx_ = p.op('sc_room_x')
+            row_['cross'] = round(float(xx_.par.cross.eval()), 2)
+            row_['A'] = p.op('sc_room').par.file.eval().split('/')[-1]
+            row_['B'] = p.op('sc_room_B').par.file.eval().split('/')[-1]
+            row_['Alum'] = round(float(p.op('sc_room').numpyArray()[:, :, :3].mean()), 3)
+            row_['Blum'] = round(float(p.op('sc_room_B').numpyArray()[:, :, :3].mean()), 3)
+            row_['uD'] = [round(float(lid_.par.vec2valuex.eval()), 2), round(float(lid_.par.vec2valuew.eval()), 2)]
+            row_['in_room'] = g_.get('in_room')
+            row_['chk'] = g_.get('chk_vis')
+        except Exception as e:
+            row_['err'] = repr(e)[:60]
+    L_ = me.fetch('blog', None)
+    if L_ is None:
+        L_ = []
+        me.store('blog', L_)
+    L_.append(row_)
+    del L_[:-400]
+
 def onFrameEnd(frame):
+    try:
+        _black_watch()
+    except Exception as e:
+        me.store('bw_err', repr(e)[:150])
     try:
         _keep_bed_window(frame)
     except Exception as e:
